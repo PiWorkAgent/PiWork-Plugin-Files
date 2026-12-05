@@ -109,6 +109,20 @@ function tabTitle(path: string): string {
   return path ? basename(path) : '';
 }
 
+/**
+ * Stable host-tab identity for a file: its absolute path. The host dedupes
+ * `panel.open` on this, so the same document opened again (by an agent, or
+ * after a restart) surfaces the existing tab instead of adding a duplicate.
+ */
+function fileIdentity(path: string): string {
+  if (!path) return '';
+  try {
+    return resolvePath(path);
+  } catch {
+    return path;
+  }
+}
+
 /** Find a tab showing a path (first match). */
 function tabForPath(path: string): string | null {
   for (const [tabId, file] of tabFiles) {
@@ -129,17 +143,21 @@ function renderTabFile(tabId: string): void {
   );
 }
 
-/** Tell the host tab its label/params after a file change. */
+/** Tell the host tab its label/restore state after a file change. */
 async function publishTab(tabId: string): Promise<void> {
   const file = tabFiles.get(tabId) ?? '';
   try {
     await ctx.call('panel.updateTab', {
       panelId: PANEL,
       tabId,
-      // '' clears the override, so an unchosen tab falls back to the panel
+      // null clears the override, so an unchosen tab falls back to the panel
       // title ("文件查看器") instead of an empty label.
-      title: tabTitle(file),
+      title: tabTitle(file) || null,
       params: file ? { file } : {},
+      // Params merge by default; an emptied tab must drop the old file, so
+      // clearing is the explicit replace. The identity is the file itself.
+      ...(file ? {} : { replaceParams: true }),
+      identity: file ? fileIdentity(file) : null,
     });
   } catch (err) {
     ctx.log.warn(`panel.updateTab failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -166,7 +184,13 @@ function activeFileOf(sessionId?: string | null): string {
  * The host answers by mounting the tab and firing panel.mounted.
  */
 async function openInViewer(path: string, focus = true): Promise<void> {
-  await ctx.call('panel.open', { panelId: PANEL, focus, params: { file: path } });
+  const identity = fileIdentity(path);
+  await ctx.call('panel.open', {
+    panelId: PANEL,
+    focus,
+    params: { file: path },
+    ...(identity ? { identity } : {}),
+  });
 }
 
 /**
